@@ -1,0 +1,16 @@
+.venv/
+collections/
+secrets/*
+!secrets/README.md
+*.retry
+*.log
+*.sw[a-z]
+*~
+.vault*
+__pycache__/
+.venv/
+collections/
+secrets/
+*.vault
+*vault*.yml
+!*.example.yml

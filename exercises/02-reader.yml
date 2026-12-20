@@ -1,0 +1,42 @@
+---
+- import_playbook: ../playbooks/00-check.yml
+- name: Practice a read-only database login and evidence check
+  hosts: db_nodes
+  become: true
+  gather_facts: true
+  vars:
+    # TODO 1. 조회 전용 계정명을 입력한다.
+    probe_user: 'TODO'
+    # TODO 2. Vault에서 읽기 전용 암호를 찾을 변수명만 적는다. 값은 적지 않는다.
+    probe_key: 'TODO'
+  tasks:
+    - ansible.builtin.import_tasks: ../playbooks/tasks/platform.yml
+    - name: Refuse incomplete code, an unexpected user, or check mode
+      ansible.builtin.assert:
+        that:
+          - hostvars['localhost']['lab_ready'] | default(false)
+          - not ansible_check_mode
+          - probe_user == 'vlreader'
+          - probe_key == 'vault_db_read_password'
+    - name: Query a single sample row without printing the credentials
+      ansible.mariadb.mariadb_query:
+        login_unix_socket: "{{ lab_socket }}"
+        config_file: ''
+        login_db: vaultlab
+        login_user: "{{ probe_user }}"
+        login_password: "{{ hostvars['localhost']['lab_secret'][probe_key] }}"
+        query: "SELECT CURRENT_USER() AS principal, id FROM scores WHERE id=1"
+      no_log: true
+      diff: false
+      changed_when: false
+      register: result
+    - name: Confirm that the read-only login matched and one record was returned
+      ansible.builtin.assert:
+        that:
+          # TODO 3. 아래 false 두 개를 principal 및 rowcount 검사 식으로 바꾼다.
+          - false
+          - false
+        quiet: true
+      no_log: true
+    - ansible.builtin.debug:
+        msg: "PASS | 읽기 전용 계정과 가상 성적 1건을 확인했습니다."

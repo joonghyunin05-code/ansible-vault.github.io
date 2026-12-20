@@ -1,0 +1,83 @@
+---
+- import_playbook: 00-check.yml
+- name: Create a training schema and password-authenticated MariaDB users
+  hosts: db_nodes
+  become: true
+  gather_facts: true
+  module_defaults:
+    ansible.mariadb.mariadb_query: &admin
+      login_user: root
+      login_unix_socket: "{{ lab_socket }}"
+      config_file: ''
+    ansible.mariadb.mariadb_db: *admin
+    ansible.mariadb.mariadb_user: *admin
+  pre_tasks:
+    - ansible.builtin.import_tasks: tasks/platform.yml
+    - ansible.builtin.import_tasks: tasks/db-check.yml
+    - name: Inspect the reserved schema, table marker, and login names
+      ansible.mariadb.mariadb_query:
+        query: >-
+          SELECT
+          (SELECT COUNT(*) FROM information_schema.SCHEMATA
+           WHERE SCHEMA_NAME='vaultlab') AS db_count,
+          (SELECT COUNT(*) FROM information_schema.TABLES
+           WHERE TABLE_SCHEMA='vaultlab' AND TABLE_NAME='scores'
+           AND TABLE_COMMENT='vault-accounts/v1') AS owned,
+          (SELECT COUNT(*) FROM mysql.user
+           WHERE User IN ('vlapp','vlreader')) AS login_count,
+          (SELECT COUNT(*) FROM mysql.user
+           WHERE User IN ('vlapp','vlreader') AND Host <> 'localhost') AS other_host
+      register: lab_names
+      changed_when: false
+    - name: Refuse a pre-existing unrelated DB or account
+      vars:
+        ns: "{{ lab_names.query_result[0][0] }}"
+      ansible.builtin.assert:
+        that:
+          - (ns.db_count == 0 and ns.login_count == 0) or (ns.owned == 1 and ns.other_host == 0)
+        fail_msg: "vaultlab 또는 vlapp/vlreader 이름이 이미 사용 중입니다. 먼저 소유권을 확인하세요."
+  tasks:
+    - name: Create the isolated schema
+      ansible.mariadb.mariadb_db:
+        name: vaultlab
+        encoding: utf8mb4
+        state: present
+    - name: Create the example table with a visible ownership marker
+      ansible.mariadb.mariadb_query:
+        login_db: vaultlab
+        query: >-
+          CREATE TABLE scores (id INT PRIMARY KEY, alias_name VARCHAR(40) NOT NULL,
+          score INT NOT NULL) ENGINE=InnoDB COMMENT='vault-accounts/v1'
+      when: lab_names.query_result[0][0].owned == 0
+    - name: Add one fictitious record without overwriting existing scores
+      ansible.mariadb.mariadb_query:
+        login_db: vaultlab
+        query: >-
+          INSERT INTO scores (id,alias_name,score)
+          SELECT 1,'student-A',87 FROM DUAL
+          WHERE NOT EXISTS (SELECT 1 FROM scores WHERE id=1)
+      register: sample
+      changed_when: sample.rowcount[0] | int > 0
+    - name: Set the application password and three schema privileges
+      ansible.mariadb.mariadb_user:
+        name: vlapp
+        host: localhost
+        password: "{{ hostvars['localhost']['lab_secret']['vault_db_app_password'] }}"
+        priv: "vaultlab.*:SELECT,INSERT,UPDATE"
+        append_privs: false
+        update_password: always
+        state: present
+      no_log: true
+      diff: false
+    - name: Set a different password for the read-only login
+      ansible.mariadb.mariadb_user:
+        name: vlreader
+        host: localhost
+        password: "{{ hostvars['localhost']['lab_secret']['vault_db_read_password'] }}"
+        priv: "vaultlab.*:SELECT"
+        append_privs: false
+        update_password: always
+        state: present
+      no_log: true
+      diff: false
+    - ansible.builtin.import_tasks: tasks/verify-db.yml

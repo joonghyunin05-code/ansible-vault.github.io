@@ -1,0 +1,28 @@
+---
+- import_playbook: 00-check.yml
+- name: Verify the Linux group, shell and password status
+  hosts: linux_nodes
+  become: true
+  gather_facts: true
+  vars:
+    members: [vlstudent01, vlstudent02, vlstudent03]
+  tasks:
+    - ansible.builtin.import_tasks: tasks/platform.yml
+    - name: Verify each student
+      ansible.builtin.include_tasks: tasks/verify-student.yml
+      loop: "{{ members }}"
+      loop_control:
+        loop_var: student
+- name: Validate fresh MariaDB connections and allowed / denied operations
+  hosts: db_nodes
+  become: true
+  gather_facts: true
+  module_defaults:
+    ansible.mariadb.mariadb_query:
+      login_user: root
+      login_unix_socket: "{{ lab_socket }}"
+      config_file: ''
+  tasks:
+    - ansible.builtin.import_tasks: tasks/platform.yml
+    - ansible.builtin.import_tasks: tasks/db-check.yml
+    - ansible.builtin.import_tasks: tasks/verify-db.yml

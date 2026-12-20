@@ -1,0 +1,18 @@
+---
+- name: Require a checked Vault and a normal run for SQL
+  ansible.builtin.assert:
+    that:
+      - hostvars['localhost']['lab_ready'] | default(false)
+      - not ansible_check_mode
+    fail_msg: "localhost 포함과 Vault 검사를 확인하세요. SQL 검사는 일반 실행을 사용합니다."
+- name: Test the local database admin session without changing root credentials
+  ansible.mariadb.mariadb_query:
+    query: SELECT VERSION() AS server_version, CURRENT_USER() AS admin_name
+  register: server_info
+  changed_when: false
+- name: Require a local MariaDB root session
+  ansible.builtin.assert:
+    that:
+      - "'MariaDB' in server_info.query_result[0][0].server_version"
+      - server_info.query_result[0][0].admin_name == 'root@localhost'
+    fail_msg: "MariaDB 로컬 관리자 접속 조건을 확인하세요. 기존 root 인증을 변경하지 마세요."

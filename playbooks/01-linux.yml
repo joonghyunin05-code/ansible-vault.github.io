@@ -1,0 +1,62 @@
+---
+- import_playbook: 00-check.yml
+- name: Provision lab-only Linux accounts on www
+  hosts: linux_nodes
+  become: true
+  gather_facts: true
+  vars:
+    members: [vlstudent01, vlstudent02, vlstudent03]
+  pre_tasks:
+    - ansible.builtin.import_tasks: tasks/platform.yml
+    - name: Require the successful controller check even when a limit is used
+      ansible.builtin.assert:
+        that: hostvars['localhost']['lab_ready'] | default(false)
+        fail_msg: "localhost도 실행 대상에 포함하세요."
+    - name: Read the existing student group
+      ansible.builtin.getent:
+        database: group
+        key: vlstudents
+        fail_key: false
+    - name: Refuse an unrelated existing group
+      ansible.builtin.stat:
+        path: /var/lib/vault-accounts-linux-v1
+      register: linux_marker
+    - name: Check ownership before managing the group
+      ansible.builtin.assert:
+        that:
+          - >-
+            ansible_facts.getent_group['vlstudents'] is none or
+            (linux_marker.stat.exists and linux_marker.stat.isreg and linux_marker.stat.uid == 0)
+    - name: Inspect names and homes before making any change
+      ansible.builtin.include_tasks: tasks/check-name.yml
+      loop: "{{ members }}"
+      loop_control:
+        loop_var: candidate
+  tasks:
+    - name: Record ownership of this lab namespace
+      ansible.builtin.copy:
+        dest: /var/lib/vault-accounts-linux-v1
+        content: "vault-accounts v1\n"
+        owner: root
+        group: root
+        mode: '0600'
+    - name: Create the primary group
+      ansible.builtin.group:
+        name: vlstudents
+        state: present
+    - name: Create or update three Linux users using stable hashes
+      vars:
+        account: "{{ hostvars['localhost']['lab_secret']['vault_linux'][item] }}"
+      ansible.builtin.user:
+        name: "{{ item }}"
+        group: vlstudents
+        comment: Vault Lab Student
+        shell: /bin/bash
+        create_home: true
+        home: "/home/{{ item }}"
+        password: "{{ account.password | ansible.builtin.password_hash('sha512', salt=account.salt, rounds=200000) }}"
+        update_password: always
+        state: present
+      loop: "{{ members }}"
+      no_log: true
+      diff: false

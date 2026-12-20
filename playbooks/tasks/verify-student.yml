@@ -1,0 +1,38 @@
+---
+- name: Read the primary group
+  ansible.builtin.command:
+    argv: [id, -gn, "{{ student }}"]
+  register: student_group
+  changed_when: false
+- name: Read password status only
+  ansible.builtin.command:
+    argv: [passwd, -S, "{{ student }}"]
+  environment:
+    LC_ALL: C
+  register: student_status
+  changed_when: false
+- name: Read user information
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ student }}"
+- name: Confirm the current password hash with a read-only check
+  vars:
+    account: "{{ hostvars['localhost']['lab_secret']['vault_linux'][student] }}"
+  ansible.builtin.user:
+    name: "{{ student }}"
+    password: "{{ account.password | ansible.builtin.password_hash('sha512', salt=account.salt, rounds=200000) }}"
+    update_password: always
+    state: present
+  register: hash_check
+  check_mode: true
+  no_log: true
+  diff: false
+- name: Assert the expected local account state
+  ansible.builtin.assert:
+    that:
+      - student_group.stdout == 'vlstudents'
+      - student_status.stdout.split()[1] in ['PS','P']
+      - ansible_facts.getent_passwd[student][4] == '/home/' ~ student
+      - ansible_facts.getent_passwd[student][5] == '/bin/bash'
+      - not hash_check.changed
+    success_msg: "PASS | {{ student }} 기본 그룹, 암호 상태, 해시, 홈 경로 및 셸"

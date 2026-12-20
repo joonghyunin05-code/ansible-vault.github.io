@@ -1,0 +1,4 @@
+---
+- import_playbook: 01-linux.yml
+- import_playbook: 02-db.yml
+- import_playbook: 03-verify.yml

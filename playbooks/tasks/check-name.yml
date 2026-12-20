@@ -1,0 +1,24 @@
+---
+- name: "Look up {{ candidate }} through NSS"
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ candidate }}"
+    fail_key: false
+- name: "Check the home path of {{ candidate }}"
+  ansible.builtin.stat:
+    path: "/home/{{ candidate }}"
+    follow: false
+  register: student_home
+- name: "Reject unrelated existing users or orphaned home directories"
+  vars:
+    record: "{{ ansible_facts.getent_passwd.get(candidate) }}"
+  ansible.builtin.assert:
+    that:
+      - >-
+        (record is none and not student_home.stat.exists) or
+        (record is not none and linux_marker.stat.exists and
+         linux_marker.stat.isreg and linux_marker.stat.uid == 0 and
+         record[3] == 'Vault Lab Student' and record[4] == '/home/' ~ candidate and
+         (not student_home.stat.exists or
+         (student_home.stat.isdir and student_home.stat.uid == record[1] | int)))
+    fail_msg: "계정 또는 홈 디렉터리 충돌을 발견했습니다. 별도의 실습 VM을 사용하세요."

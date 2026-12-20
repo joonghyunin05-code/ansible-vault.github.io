@@ -1,0 +1,74 @@
+---
+- name: Use both passwords in new sessions and inspect the matched DB users
+  ansible.mariadb.mariadb_query:
+    login_user: "{{ item.user }}"
+    login_password: "{{ hostvars['localhost']['lab_secret'][item.key] }}"
+    login_db: vaultlab
+    query: >-
+      SELECT CURRENT_USER() AS principal, DATABASE() AS dbname, COUNT(*) AS n
+      FROM scores WHERE id=1
+  loop:
+    - {user: vlapp, key: vault_db_app_password}
+    - {user: vlreader, key: vault_db_read_password}
+  register: probes
+  changed_when: false
+  no_log: true
+  diff: false
+
+- name: Check identities and the presence of the sample row
+  ansible.builtin.assert:
+    that:
+      - probes.results[0].query_result[0][0].principal == 'vlapp@localhost'
+      - probes.results[1].query_result[0][0].principal == 'vlreader@localhost'
+      - probes.results[0].query_result[0][0].dbname == 'vaultlab'
+      - probes.results[1].query_result[0][0].dbname == 'vaultlab'
+      - probes.results[0].query_result[0][0].n == 1
+      - probes.results[1].query_result[0][0].n == 1
+    quiet: true
+  no_log: true
+
+- name: Inspect direct privilege metadata without authentication strings
+  ansible.mariadb.mariadb_query:
+    query: >-
+      SELECT GRANTEE AS principal, TABLE_SCHEMA AS dbname,
+      GROUP_CONCAT(PRIVILEGE_TYPE ORDER BY PRIVILEGE_TYPE) AS perms,
+      MAX(IS_GRANTABLE='YES') AS can_grant
+      FROM information_schema.SCHEMA_PRIVILEGES
+      WHERE GRANTEE IN (CONCAT(QUOTE('vlapp'),'@',QUOTE('localhost')),
+                       CONCAT(QUOTE('vlreader'),'@',QUOTE('localhost')))
+      GROUP BY GRANTEE, TABLE_SCHEMA ORDER BY GRANTEE
+  changed_when: false
+  register: grants
+
+- name: Confirm direct schema privileges and no grant option
+  ansible.builtin.assert:
+    that:
+      - grants.query_result[0] | length == 2
+      - grants.query_result[0][0].principal == "'vlapp'@'localhost'"
+      - grants.query_result[0][1].principal == "'vlreader'@'localhost'"
+      - grants.query_result[0][0].dbname == 'vaultlab'
+      - grants.query_result[0][1].dbname == 'vaultlab'
+      - grants.query_result[0][0].perms == 'INSERT,SELECT,UPDATE'
+      - grants.query_result[0][1].perms == 'SELECT'
+      - grants.query_result[0][0].can_grant | int == 0
+      - grants.query_result[0][1].can_grant | int == 0
+
+- name: Attempt a zero-row UPDATE as the reader and capture the outcome
+  ansible.mariadb.mariadb_query:
+    login_user: vlreader
+    login_password: "{{ hostvars['localhost']['lab_secret']['vault_db_read_password'] }}"
+    login_db: vaultlab
+    query: "UPDATE scores SET score=score WHERE 1=0"
+  register: denied
+  failed_when: false
+  changed_when: false
+  no_log: true
+  diff: false
+
+- name: Require a permission error, never a connection error or successful update
+  ansible.builtin.assert:
+    that:
+      - "'query_result' not in denied"
+      - (denied.msg | default('')) is search('[(](1142|1143),')
+    success_msg: "PASS | vlapp · vlreader 접속, 샘플 조회, 직접 부여 권한, 읽기 계정의 UPDATE 거부 확인"
+    fail_msg: "거부 코드가 예상과 다릅니다. 권한 및 접속 상태를 점검하세요."

@@ -1,0 +1,17 @@
+---
+- name: Verify server identity, operating system and enforcement before changes
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] == 'RedHat'
+      - ansible_facts['distribution_major_version'] == '9'
+      - ansible_facts['fqdn'] == lab_fqdn
+      - ansible_facts['selinux']['status'] == 'enabled'
+      - ansible_facts['selinux']['mode'] == 'enforcing'
+      - ansible_facts['user_id'] == 'root'
+      - ansible_facts['python']['executable'] == '/usr/bin/python3'
+    fail_msg: "RHEL 9 · FQDN · SELinux Enforcing · sudo · 시스템 Python을 점검하세요."
+
+- name: Check that firewalld is running
+  ansible.builtin.command: systemctl is-active firewalld
+  changed_when: false
+  check_mode: false

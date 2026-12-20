@@ -1,0 +1,26 @@
+---
+- import_playbook: ../playbooks/00-check.yml
+- name: Practice comparing two hashes on the controller
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    a: "{{ lab_secret.vault_linux.vlstudent01 }}"
+    b: "{{ lab_secret.vault_linux.vlstudent02 }}"
+    first: "{{ a.password | ansible.builtin.password_hash('sha512', salt=a.salt, rounds=200000) }}"
+    # TODO 1. 동일한 암호와 기존 salt로 다시 계산한다.
+    again: 'TODO'
+    # TODO 2. a의 암호에 b의 salt를 적용해 차이를 관찰한다. 실제 암호는 바꾸지 않는다.
+    changed_salt: 'TODO'
+  tasks:
+    - name: Compare digests privately
+      ansible.builtin.assert:
+        that:
+          - first == again
+          - changed_salt.startswith('$6$rounds=200000$')
+          - changed_salt != first
+          - changed_salt == (a.password | ansible.builtin.password_hash('sha512', salt=b.salt, rounds=200000))
+        quiet: true
+      no_log: true
+    - ansible.builtin.debug:
+        msg: "PASS | 같은 salt로 재현하고, 다른 salt로 결과가 달라짐을 확인했습니다."

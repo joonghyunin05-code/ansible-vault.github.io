@@ -1,0 +1,59 @@
+---
+- name: Optional installation on an EMPTY standalone DB training VM only
+  hosts: db_nodes
+  become: true
+  gather_facts: true
+  pre_tasks:
+    - ansible.builtin.import_tasks: tasks/platform.yml
+    - name: Require explicit fresh-VM selection
+      ansible.builtin.assert:
+        that:
+          - (install_lab_db | default(false)) | bool
+          - not ansible_check_mode
+        fail_msg: "신규 전용 VM에서만 -e install_lab_db=true 를 지정하세요."
+    - name: Check installed packages
+      ansible.builtin.package_facts:
+        manager: auto
+    - name: Stop if any database server package is present
+      ansible.builtin.assert:
+        that:
+          - >-
+            ansible_facts.packages.keys() | select('search', '(?i)(mysql|mariadb|percona).*server')
+            | list | length == 0
+    - name: Look for an existing database or configuration
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: [/var/lib/mysql, /etc/my.cnf.d/99-vaultlab.cnf, /run/mariadb/mariadb.pid]
+      register: old_db
+    - name: Reject pre-existing paths
+      ansible.builtin.assert:
+        that: old_db.results | selectattr('stat.exists') | list | length == 0
+  tasks:
+    - name: Install RHEL database server, client and Python driver
+      ansible.builtin.dnf:
+        name: [mariadb-server, mariadb, python3-PyMySQL]
+        state: present
+    - name: Disable MariaDB TCP on this new training VM before first start
+      ansible.builtin.copy:
+        dest: /etc/my.cnf.d/99-vaultlab.cnf
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          [mysqld]
+          skip-networking=1
+    - name: Start MariaDB
+      ansible.builtin.systemd_service:
+        name: mariadb
+        state: started
+        enabled: true
+    - name: Confirm socket-only mode
+      ansible.mariadb.mariadb_query:
+        login_user: root
+        login_unix_socket: "{{ lab_socket }}"
+        config_file: ''
+        query: SELECT @@skip_networking AS local_only
+      changed_when: false
+      register: listener
+    - ansible.builtin.assert:
+        that: listener.query_result[0][0].local_only | int == 1

@@ -1,0 +1,91 @@
+---
+- name: Check the encrypted inputs locally before contacting a managed node
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  any_errors_fatal: true
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - name: Check the controller and file metadata
+      ansible.builtin.stat:
+        path: "{{ playbook_dir }}/../secrets/lab.yml"
+        get_checksum: false
+      register: vault_meta
+
+    - name: Identify the invoking controller user
+      ansible.builtin.command: id -u
+      changed_when: false
+      check_mode: false
+      register: owner_uid
+
+    - name: Require a private controller-owned file and the tested core series
+      ansible.builtin.assert:
+        that:
+          - ansible_version.major == 2 and ansible_version.minor == 21
+          - vault_meta.stat.exists
+          - vault_meta.stat.isreg
+          - not vault_meta.stat.islnk
+          - vault_meta.stat.uid == owner_uid.stdout | int
+          - vault_meta.stat.mode == '0600'
+
+    - name: Read only the header before parsing the file
+      ansible.builtin.command:
+        argv: [head, -n, '1', "{{ playbook_dir }}/../secrets/lab.yml"]
+      check_mode: false
+      changed_when: false
+      register: header
+      no_log: true
+
+    - name: Require file-level Vault with label lab
+      ansible.builtin.assert:
+        that:
+          - header.stdout == '$ANSIBLE_VAULT;1.2;AES256;lab'
+        quiet: true
+      no_log: true
+
+    - name: Decrypt only into controller memory
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../secrets/lab.yml"
+        name: lab_secret
+      no_log: true
+
+    - name: Validate users, per-user salts, and distinct credentials
+      vars:
+        linux: "{{ lab_secret.vault_linux }}"
+        passwords: "{{ linux.values() | map(attribute='password') | list }}"
+        salts: "{{ linux.values() | map(attribute='salt') | list }}"
+        db_keys: "{{ [lab_secret.vault_db_app_password, lab_secret.vault_db_read_password] }}"
+      ansible.builtin.assert:
+        that:
+          - linux.keys() | sort == ['vlstudent01','vlstudent02','vlstudent03']
+          - passwords | select('string') | list | length == 3
+          - passwords | select('match', '^[0-9a-f]{32}$') | list | length == 3
+          - salts | select('string') | list | length == 3
+          - salts | select('match', '^[0-9a-f]{16}$') | list | length == 3
+          - salts | unique | length == 3
+          - db_keys | select('string') | list | length == 2
+          - db_keys | select('match', '^[0-9a-f]{48}$') | list | length == 2
+          - (passwords + db_keys) | unique | length == 5
+        quiet: true
+      no_log: true
+
+    - name: Test the Linux hash filter twice without showing the result
+      vars:
+        record: "{{ lab_secret.vault_linux.vlstudent01 }}"
+        digest: "{{ record.password | ansible.builtin.password_hash('sha512', salt=record.salt, rounds=200000) }}"
+      ansible.builtin.assert:
+        that:
+          - digest.startswith('$6$rounds=200000$')
+          - digest == (record.password | ansible.builtin.password_hash('sha512', salt=record.salt, rounds=200000))
+        quiet: true
+      no_log: true
+
+    - name: Mark completed checks for the following plays
+      ansible.builtin.set_fact:
+        lab_ready: true
+
+    - name: Report the non-sensitive checks
+      ansible.builtin.debug:
+        msg: "PASS | Vault lab · Linux 3 · MariaDB 2 · stable SHA-512 crypt"
